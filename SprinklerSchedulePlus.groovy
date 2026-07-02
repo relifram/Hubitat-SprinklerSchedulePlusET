@@ -19,6 +19,7 @@ This code is licensed as follows:
     Copyright (c) 2020, Matt Hammond
     All rights reserved.
 -----------------------------------------------------------------------------
+ * Version 2.1.7: fixed solar radiation accumulator bug
  * Version 2.1.6: Updated soil type lookup for better water retention calculation
  * Version 2.1.5: Code audit completed. Defunct hooks and dead state variables pruned.
  * Version 2.1.4: added per dayGroup rainhold option
@@ -32,7 +33,7 @@ This code is licensed as follows:
  */
 
 // Returns the current version string of the application.
-public static String version() { return "v2.1.6" }
+public static String version() { return "v2.1.7" }
 
 // -----------------------------------------------------------------------------
 // Application Definition
@@ -161,34 +162,40 @@ def mainPage() {
                         if (valveData) {
                             def valveName = hardwareSwitch.label ?: hardwareSwitch.name ?: "Unknown"
 
-                            def isEt = valveData.etMode ? "<span style='color:green'>Smart</span>" : "Static"
-                            def kc = valveData.kc ?: (settings.globalCropCoefficient ?: 0.8)
-                            def appRate = valveData.appRate ?: "Unset"
+                            boolean isSmartMode = valveData.containsKey('etMode') ? valveData.etMode : true
+                            def isEt = isSmartMode ? "<span style='color:green'>Smart</span>" : "Static"
 
-                            def netLoss = (valveData.lastET != null && valveData.lastRain != null) ? "${(valveData.lastET.toDouble() - valveData.lastRain.toDouble()).round(3)}\"" : "--"
+                            if (isSmartMode) {
+                                def kc = valveData.kc ?: (settings.globalCropCoefficient ?: 0.8)
+                                def appRate = valveData.appRate ? "${valveData.appRate}\"/hr" : "Unset"
+                                def netLoss = (valveData.lastET != null && valveData.lastRain != null) ? "${(valveData.lastET.toDouble() - valveData.lastRain.toDouble()).round(3)}\"" : "--"
 
-                            def actApplied = valveData.todayApplied != null ? "${valveData.todayApplied.toDouble().round(3)}\"" : "0.000\""
-                            def theoApplied = valveData.theoApplied != null ? "${valveData.theoApplied.toDouble().round(3)}\"" : "0.000\""
+                                def actApplied = valveData.todayApplied != null ? "${valveData.todayApplied.toDouble().round(3)}\"" : "0.000\""
+                                def theoApplied = valveData.theoApplied != null ? "${valveData.theoApplied.toDouble().round(3)}\"" : "0.000\""
 
-                            def actDeficit = state.zoneDeficits ? (state.zoneDeficits[valveId] ?: 0.0) : 0.0
-                            def actColor = actDeficit > 0.0 ? "red" : (actDeficit < 0.0 ? "blue" : "green")
-                            def actDefStr = "<span style='color:${actColor}; font-weight:bold;'>${actDeficit.toDouble().round(3)}\"</span>"
+                                def actDeficit = state.zoneDeficits ? (state.zoneDeficits[valveId] ?: 0.0) : 0.0
+                                def actColor = actDeficit > 0.0 ? "red" : (actDeficit < 0.0 ? "blue" : "green")
+                                def actDefStr = "<span style='color:${actColor}; font-weight:bold;'>${actDeficit.toDouble().round(3)}\"</span>"
 
-                            def theoDeficit = state.theoDeficits ? (state.theoDeficits[valveId] ?: 0.0) : 0.0
-                            def theoColor = theoDeficit > 0.0 ? "red" : (theoDeficit < 0.0 ? "blue" : "green")
-                            def theoDefStr = "<span style='color:${theoColor}; font-weight:bold;'>${theoDeficit.toDouble().round(3)}\"</span>"
+                                def theoDeficit = state.theoDeficits ? (state.theoDeficits[valveId] ?: 0.0) : 0.0
+                                def theoColor = theoDeficit > 0.0 ? "red" : (theoDeficit < 0.0 ? "blue" : "green")
+                                def theoDefStr = "<span style='color:${theoColor}; font-weight:bold;'>${theoDeficit.toDouble().round(3)}\"</span>"
 
-                            def soilType = state.defaultSoilType ?: "Loam"
-                            def awc = getAvailableWaterCapacity(soilType)
-                            def taw = awc * (settings.rootDepth ?: 6.0)
+                                def soilType = state.defaultSoilType ?: "Loam"
+                                def awc = getAvailableWaterCapacity(soilType)
+                                def taw = awc * (settings.rootDepth ?: 6.0)
 
-                            def actSwc = taw - actDeficit
-                            def theoSwc = taw - theoDeficit
-                            
-                            def actSwcStr = "<span style='font-weight:bold;'>${actSwc.toDouble().round(3)}\"</span>"
-                            def theoSwcStr = "<span style='font-weight:bold;'>${theoSwc.toDouble().round(3)}\"</span>"
+                                def actSwc = taw - actDeficit
+                                def theoSwc = taw - theoDeficit
+                                
+                                def actSwcStr = "<span style='font-weight:bold;'>${actSwc.toDouble().round(3)}\"</span>"
+                                def theoSwcStr = "<span style='font-weight:bold;'>${theoSwc.toDouble().round(3)}\"</span>"
 
-                            zoneTableHtml += "<tr><td>${valveName}</td><td>${isEt}</td><td>${kc}</td><td>${appRate}</td><td>${netLoss}</td><td>${actApplied}</td><td>${theoApplied}</td><td>${actDefStr}</td><td>${theoDefStr}</td><td>${actSwcStr}</td><td>${theoSwcStr}</td></tr>"
+                                zoneTableHtml += "<tr><td>${valveName}</td><td>${isEt}</td><td>${kc}</td><td>${appRate}</td><td>${netLoss}</td><td>${actApplied}</td><td>${theoApplied}</td><td>${actDefStr}</td><td>${theoDefStr}</td><td>${actSwcStr}</td><td>${theoSwcStr}</td></tr>"
+                            } else {
+                                // Fills remaining 9 columns with an empty grey data block for static configuration lines
+                                zoneTableHtml += "<tr><td>${valveName}</td><td>${isEt}</td><td colspan='9' style='background-color:#dcdcdc;'>&nbsp;</td></tr>"
+                            }
                         }
                     }
                     zoneTableHtml += "</tbody></table></div><br>"
@@ -1425,18 +1432,43 @@ def etWindHandler(hardwareEvent) {
 }
 
 /**
- * Integrates solar radiation flux data converting surface intensity metrics into absolute Megajoules.
+ * Integrates solar radiation intensity metrics over elapsed time to calculate absolute Megajoules.
+ * Hardened using native Java casting to prevent Groovy version string compilation errors.
  */
 def etSolarHandler(hardwareEvent) {
-    if (!hardwareEvent.value?.isNumber()) return
-    def valWatts = new BigDecimal(hardwareEvent.value)
+    if (hardwareEvent == null) return
+    
+    def valWatts = 0.0
     def currentTime = now()
+    
+    // Hardened native Java conversion check to prevent method missing errors
+    try {
+        if (hardwareEvent.value != null) {
+            valWatts = new BigDecimal(hardwareEvent.value.toString())
+        } else {
+            return
+        }
+    } catch (Exception castEx) {
+        logWarn {"etSolarHandler bypassed: Cannot cast value payload '${hardwareEvent.value}' to a valid numeric index."}
+        return
+    }
+    
+    //logDebug {"[SOLAR EVENT] Intercepted reading from sensor '${hardwareEvent.displayName}': ${valWatts} W/m²"}
 
     if (state.solarLastTime) {
         def deltaSeconds = (currentTime - state.solarLastTime) / 1000.0
-        def lastValWatts = state.solarLastValue ?: valWatts
-        def sliceMJ = (lastValWatts * deltaSeconds) / 1000000.0
-        state.solarMJ = (state.solarMJ ?: 0.0) + sliceMJ
+        
+        // Hard check for null so that an overnight 0.0 value doesn't trip the Elvis operator
+        def lastValWatts = (state.solarLastValue != null) ? new BigDecimal(state.solarLastValue.toString()) : valWatts
+        
+        if (deltaSeconds > 0.0) {
+            def sliceMJ = (lastValWatts * deltaSeconds) / 1000000.0
+            state.solarMJ = (state.solarMJ ?: 0.0) + sliceMJ
+            
+           logDebug {"[SOLAR INTEGRATION] Slice: ${deltaSeconds.toDouble().round(1)}s | Energy Added: ${sliceMJ.toDouble().round(5)} MJ | Rolling Daily Total: ${(state.solarMJ ?: 0.0).toDouble().round(4)} MJ"}
+        }
+    } else {
+        logDebug {"[SOLAR INITIALIZATION] First solar synchronization step recorded for today. Baselining timeline tracking."}
     }
     
     state.solarLastTime = currentTime
@@ -1548,10 +1580,10 @@ def closeOutDailyAccumulators() {
         [key: "temp", type: "mean"],
         [key: "vpd", type: "mean"],
         [key: "humid", type: "mean"],
-        [key: "wind", type: "mean"],
-        [key: "solar", type: "integral"]
+        [key: "wind", type: "mean"]
     ]
 
+    // 1. Process standard mean-averaged sensors via time-weighted math
     sensors.each { sensor ->
         def lastTime = state."${sensor.key}LastTime"
         def lastVal = state."${sensor.key}LastValue"
@@ -1559,14 +1591,8 @@ def closeOutDailyAccumulators() {
 
         if (lastTime && lastVal != null) {
             def deltaSeconds = (boundaryTime - lastTime) / 1000.0
-            
-            if (sensor.type == "integral") {
-                def sliceMJ = (lastVal * deltaSeconds) / 1000000.0
-                dailyMeans[sensor.key] = currentSum + sliceMJ
-            } else {
-                def finalSum = currentSum + (lastVal * deltaSeconds)
-                dailyMeans[sensor.key] = finalSum / 86400.0 
-            }
+            def finalSum = currentSum + (lastVal * deltaSeconds)
+            dailyMeans[sensor.key] = finalSum / 86400.0 
         } else {
             dailyMeans[sensor.key] = null
         }
@@ -1574,6 +1600,25 @@ def closeOutDailyAccumulators() {
         state."${sensor.key}Sum" = 0.0
         state."${sensor.key}LastTime" = boundaryTime
     }
+
+    // 2. Process integrated solar energy using the correct state.solarMJ variable
+    def solarLastTime = state.solarLastTime
+    def solarLastVal = state.solarLastValue
+    def accumulatedSolarMJ = state.solarMJ ?: 0.0
+
+    if (solarLastTime && solarLastVal != null) {
+        def deltaSeconds = (boundaryTime - solarLastTime) / 1000.0
+        if (deltaSeconds > 0.0) {
+            def sliceMJ = (new BigDecimal(solarLastVal.toString()) * deltaSeconds) / 1000000.0
+            accumulatedSolarMJ += sliceMJ
+        }
+    }
+    
+    dailyMeans["solar"] = accumulatedSolarMJ
+    
+    // Reset solar registers cleanly for the new day's accumulation profile
+    state.solarMJ = 0.0
+    state.solarLastTime = boundaryTime
 
     dailyMeans["rain"] = state.dailyRain ?: 0.0
     state.dailyRain = 0.0
