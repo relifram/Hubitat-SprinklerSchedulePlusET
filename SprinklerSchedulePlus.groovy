@@ -19,6 +19,8 @@ This code is licensed as follows:
     Copyright (c) 2020, Matt Hammond
     All rights reserved.
 -----------------------------------------------------------------------------
+ * Version 2.1.9: added overtemp set point back to the interface.
+ * Version 2.1.8: refined the theorietical columns to show "expected" when not in passive mode
  * Version 2.1.7: fixed solar radiation accumulator bug
  * Version 2.1.6: Updated soil type lookup for better water retention calculation
  * Version 2.1.5: Code audit completed. Defunct hooks and dead state variables pruned.
@@ -33,7 +35,7 @@ This code is licensed as follows:
  */
 
 // Returns the current version string of the application.
-public static String version() { return "v2.1.7" }
+public static String version() { return "v2.1.9" }
 
 // -----------------------------------------------------------------------------
 // Application Definition
@@ -149,10 +151,14 @@ def mainPage() {
                         statusHtml += "<b>Sensor Health:</b> <span style='color:green;'>All Hardware Online</span><br>"
                     }
                     
-                    statusHtml += "<br><b style='font-size:14px;'>Zone Agronomy Ledger (Actual vs Theoretical)</b>"
+                    String ledgerTitle = settings.passiveMode ? "Zone Agronomy Ledger (Actual vs Theoretical)" : "Zone Agronomy Ledger (Actual vs Expected)"
+                    statusHtml += "<br><b style='font-size:14px;'>${ledgerTitle}</b>"
+                    
+                    String theoLabel = settings.passiveMode ? "Theo" : "Exp"
+                    
                     String zoneTableHtml = "<style>.mdl-data-table tbody tr:hover{background-color:inherit} .tstat-col td,.tstat-col th { padding:6px; text-align:center; font-size:12px; border: 1px solid black; } .tstat-col th { background-color: #e0e0e0; font-weight: bold; }</style>"
                     zoneTableHtml += "<div style='overflow-x:auto; margin-top: 8px;'><table class='mdl-data-table tstat-col' style='width:100%; border-collapse: collapse; border:2px solid black'>"
-                    zoneTableHtml += "<thead><tr><th>Zone</th><th>Mode</th><th>Kc</th><th>Rate</th><th>Net Loss</th><th>Act App</th><th>Theo App</th><th>Act Deficit</th><th>Theo Deficit</th><th>Act SWC</th><th>Theo SWC</th></tr></thead><tbody>"
+                    zoneTableHtml += "<thead><tr><th>Zone</th><th>Mode</th><th>Kc</th><th>Rate</th><th>Net Loss</th><th>Act App</th><th>${theoLabel} App</th><th>Act Deficit</th><th>${theoLabel} Deficit</th><th>Act SWC</th><th>${theoLabel} SWC</th></tr></thead><tbody>"
 
                     // Sort physical valves alphabetically, then build the table rows
                     valves?.sort { (it.label ?: it.name).toLowerCase() }?.each { hardwareSwitch ->
@@ -174,11 +180,15 @@ def mainPage() {
                                 def theoApplied = valveData.theoApplied != null ? "${valveData.theoApplied.toDouble().round(3)}\"" : "0.000\""
 
                                 def actDeficit = state.zoneDeficits ? (state.zoneDeficits[valveId] ?: 0.0) : 0.0
-                                def actColor = actDeficit > 0.0 ? "red" : (actDeficit < 0.0 ? "blue" : "green")
+                                def actColor = "green"
+                                if (actDeficit > 0.001) { actColor = "red" }
+                                else if (actDeficit < -0.001) { actColor = "blue" }
                                 def actDefStr = "<span style='color:${actColor}; font-weight:bold;'>${actDeficit.toDouble().round(3)}\"</span>"
 
                                 def theoDeficit = state.theoDeficits ? (state.theoDeficits[valveId] ?: 0.0) : 0.0
-                                def theoColor = theoDeficit > 0.0 ? "red" : (theoDeficit < 0.0 ? "blue" : "green")
+                                def theoColor = "green"
+                                if (theoDeficit > 0.001) { theoColor = "red" }
+                                else if (theoDeficit < -0.001) { theoColor = "blue" }
                                 def theoDefStr = "<span style='color:${theoColor}; font-weight:bold;'>${theoDeficit.toDouble().round(3)}\"</span>"
 
                                 def soilType = state.defaultSoilType ?: "Loam"
@@ -276,7 +286,8 @@ def environmentPage() {
             if (!settings.etEnable) {
                 selectTemperatureDevice()
             } else {
-                paragraph "<b>Overtemperature Status:</b> Controlled automatically by the primary <b>Air Temperature Sensor</b> mapped on the ET Config page."
+                paragraph "<b>Overtemperature Status:</b> Ambient tracking is driven automatically by the primary <b>Air Temperature Sensor</b> mapped on your ET Config page."
+                input "maxOutdoorTemp", "number", title: "<b>Overtemperature Trigger Threshold (°F)</b><br><i>Enter the temperature beyond which conditional OverTemp schedules will be unlocked.</i>", defaultValue: maxOutdoorTemp, multiple: false, required: false, submitOnChange: true
             }
             selectRainDevice()
             
@@ -461,6 +472,9 @@ String displayDayGroups() {
         if (state.dayGroup.containsKey(targetGroupId)) { state.dayGroup[targetGroupId][targetDayIndex] = !state.dayGroup[targetGroupId][targetDayIndex] }
         state.remove("dayGroupBtn")
         logDebug {"displayDayGroups Item: $targetGroupId.$targetDayIndex"}
+        
+        // Forces the day layout matrix table to instantly redraw its check state lines
+        paragraph "<script>{changeSubmit(this)}</script>"
     }
     
     if (state.overTempBtn) {
@@ -596,25 +610,28 @@ String displayGrpSched() {
     state.valves.keySet().findAll { deviceId -> !(deviceId in valves.id) }.each { orphanedId -> state.valves.remove(orphanedId) }
     
     valves?.sort{it.displayName.toLowerCase()}.each { hardwareDevice ->
-        String deviceLinkHtml = "<a href='/device/edit/$hardwareDevice.id' target='_blank' title='Open Device Page for $hardwareDevice'>$hardwareDevice"
-        String assignedGroups = state.valves[hardwareDevice.id].dayGroup.join(', ')
-        String buttonGroupSelection = assignedGroups ? buttonLink("r$hardwareDevice.id", assignedGroups, "purple") : buttonLink("r$hardwareDevice.id", "Select", "green")
+        def valveStrId = hardwareDevice.id.toString()
+        def valveData = state.valves[valveStrId] ?: ['dayGroup':[], 'etMode':true]
+        
+        String deviceLinkHtml = "<a href='/device/edit/${valveStrId}' target='_blank' title='Open Device Page for $hardwareDevice'>$hardwareDevice"
+        String assignedGroups = valveData.dayGroup ? valveData.dayGroup.join(', ') : ""
+        String buttonGroupSelection = assignedGroups ? buttonLink("r${valveStrId}", assignedGroups, "purple") : buttonLink("r${valveStrId}", "Select", "green")
         
         String etCells = ""
         if (settings.etEnable) {
-            def isEtActive = state.valves[hardwareDevice.id].containsKey('etMode') ? state.valves[hardwareDevice.id].etMode : true
-            String buttonEtMode = isEtActive ? buttonLink("e$hardwareDevice.id", "<iconify-icon icon='mdi:water-check'></iconify-icon> Smart", "green") : buttonLink("e$hardwareDevice.id", "<iconify-icon icon='mdi:water-minus'></iconify-icon> Static", "black")
+            def isEtActive = valveData.containsKey('etMode') ? valveData.etMode : true
+            String buttonEtMode = isEtActive ? buttonLink("e${valveStrId}", "<iconify-icon icon='mdi:water-check'></iconify-icon> Smart", "green") : buttonLink("e${valveStrId}", "<iconify-icon icon='mdi:water-minus'></iconify-icon> Static", "black")
             
             String buttonKc = "<i>Static</i>"
             String buttonAppRate = "<i>Static</i>"
             
             if (isEtActive) {
                 def fallbackKc = settings.globalCropCoefficient != null ? settings.globalCropCoefficient : 0.8
-                def savedKc = state.valves[hardwareDevice.id]?.kc ?: fallbackKc
-                def savedAppRate = state.valves[hardwareDevice.id]?.appRate ?: "Set Rate"
+                def savedKc = valveData.kc ?: fallbackKc
+                def savedAppRate = valveData.appRate ?: "Set Rate"
                 
-                buttonKc = buttonLink("k$hardwareDevice.id", savedKc.toString(), "purple")
-                buttonAppRate = savedAppRate == "Set Rate" ? buttonLink("a$hardwareDevice.id", savedAppRate, "green") : buttonLink("a$hardwareDevice.id", savedAppRate.toString(), "purple")
+                buttonKc = buttonLink("k${valveStrId}", savedKc.toString(), "purple")
+                buttonAppRate = savedAppRate == "Set Rate" ? buttonLink("a${valveStrId}", savedAppRate, "green") : buttonLink("a${valveStrId}", savedAppRate.toString(), "purple")
             }
             
             etCells = "<td title='Toggle ET Calculation'>$buttonEtMode</td><td title='Set Kc for ${hardwareDevice.displayName}'>$buttonKc</td><td title='Set App Rate for ${hardwareDevice.displayName}'>$buttonAppRate</td>"
@@ -639,6 +656,9 @@ def displayZoneKc() {
         
         state.remove("kcBtn")
         app.removeSetting("ZoneKc")
+        
+        // Break layout cache windows and force immediate row update displays
+        paragraph "<script>{changeSubmit(this)}</script>"
         return 
     }
 
@@ -666,6 +686,9 @@ def displayZoneAppRate() {
         
         state.remove("appRateBtn")
         app.removeSetting("ZoneAppRate")
+        
+        // Break layout cache windows and force immediate row update displays
+        paragraph "<script>{changeSubmit(this)}</script>"
         return 
     }
 
@@ -694,6 +717,8 @@ def selectDayGroup() {
             state.valves[state.dayGrpBtn].dayGroup = DayGroup
             state.remove("dayGrpBtn")
             app.removeSetting("DayGroup")
+            
+            // Invalidate layout lines and force the matrix table to instantly show newly assigned groups
             paragraph "<script>{changeSubmit(this)}</script>"
         }
     }
@@ -792,13 +817,28 @@ String displayMonths() {
  */
 def editMonths() {
     if (state.dispMonthBtn) {
-        input "monthPercentage", "decimal", title: "Monthly Percentage", submitOnChange: true, width: 4, range: "1..100", defaultValue: state.month2month[state.dispMonthBtn]
-        if(monthPercentage) {
-            state.month2month[state.dispMonthBtn] = monthPercentage
-            state.remove("dispMonthBtn")
-            app.removeSetting("monthPercentage")
-            paragraph "<script>{changeSubmit(this)}</script>"
+        def targetMonth = state.dispMonthBtn.toString()
+        Map monthNames = ["1":"January", "2":"February", "3":"March", "4":"April", "5":"May", "6":"June", "7":"July", "8":"August", "9":"September", "10":"October", "11":"November", "12":"December"]
+        
+        // If an input change occurs, instantly persist it before refreshing the matrix rows
+        if (settings.monthPercentage != null) {
+            saveMonthPercentage()
+            return
         }
+        
+        paragraph "<br><b>Editing Scale for:</b> ${monthNames[targetMonth]}"
+        input "monthPercentage", "decimal", title: "Enter New Percentage (1-100) (Press Enter to Save)", submitOnChange: true, width: 4, range: "1..100", defaultValue: state.month2month[targetMonth]
+    }
+}
+
+void saveMonthPercentage() {
+    if (state.dispMonthBtn && settings.monthPercentage != null) {
+        state.month2month[state.dispMonthBtn.toString()] = settings.monthPercentage.toString()
+        state.remove("dispMonthBtn")
+        app.removeSetting("monthPercentage")
+        
+        // Forces a structural form submission to instantly break cache and redraw the layout matrix
+        paragraph "<script>{changeSubmit(this)}</script>"
     }
 }
 
@@ -846,7 +886,14 @@ def installed() {
  * device subscriptions, and chronological trigger patterns upon configuration updates.
  */
 def updated() {
-    logDebug {"updated()"}
+    logDebug {"Updating via updated()."}
+    
+    // Safety Gate: If a live irrigation cycle is running, preserve timers and exit initialization gracefully
+    if (state.inCycle == true) {
+        logInfo {"updated() intercept: An active valve program execution thread is currently running. Skipping structural scheduling overrides to prevent orphaning hardware relays."}
+        return
+    }
+    
     unschedule()
     if (debugEnable && debugTimeout?.toInteger() > 0) runIn(debugTimeout.toInteger(), logsOff)
     
@@ -980,22 +1027,25 @@ def init(reasonCode) {
  * Restructured to prevent premature state variable and settings pruning before routing checks solve.
  */
 void appButtonHandler(btnTrigger) {
-    //logDebug {"[BUTTON INTERCEPT] appButtonHandler received trigger event payload: '${btnTrigger}'"}
+    // 1. Prioritize saving an active input first if data is present
+    if (state.dispMonthBtn && settings.monthPercentage != null) {
+        state.month2month[state.dispMonthBtn.toString()] = settings.monthPercentage.toString()
+        state.remove("dispMonthBtn")
+        app.removeSetting("monthPercentage")
+        return
+    }
 
-    // 1. Process explicit composite form submissions first
     if (btnTrigger == "DoneDayGroupBtn" && state.dayGrpBtn) {
         def targetValveId = state.dayGrpBtn.toString()
         def clonedValves = [:]
         state.valves.each { k, v -> clonedValves[k] = v }
-        
         def userSelections = settings.DayGroup ?: []
         if (userSelections && !(userSelections instanceof List)) { userSelections = [userSelections] }
-        
         clonedValves[targetValveId].dayGroup = userSelections
         state.valves = clonedValves
     }
 
-    // 2. Evaluate exact dashboard macro button input actions (Evaluated first to avoid prefix collisions)
+    // 2. Process Core Macro Buttons
     if (btnTrigger == "btnUsda") {
         getSoilTypeFromUSDA()
         return 
@@ -1007,7 +1057,7 @@ void appButtonHandler(btnTrigger) {
         return
     }
 
-    // 3. High-priority single-character prefix routing rules
+    // 3. High-Priority Prefix Routing Rules
     if (btnTrigger.startsWith("e")) {
         def targetValveId = btnTrigger.minus("e")
         def clonedValves = state.valves.collectEntries { k, v -> [k, v.clone()] }
@@ -1023,7 +1073,7 @@ void appButtonHandler(btnTrigger) {
         return
     }
 
-    // 4. Matrix state-mapping assignment router modifications
+    // 4. Set State Targets Based on Click Selections
     if      ( btnTrigger.startsWith("m")   ) { state.dispMonthBtn = btnTrigger.minus("m") }
     else if ( btnTrigger.startsWith("rem") ) { remDayGroup(btnTrigger.minus("rem")) } 
     else if ( btnTrigger.startsWith("n")   ) { state.duraTimeBtn = btnTrigger.minus("n") }
@@ -1035,24 +1085,24 @@ void appButtonHandler(btnTrigger) {
     else if ( btnTrigger.startsWith("o")   ) { state.overTempBtn = btnTrigger.minus("o") }
     else if ( btnTrigger.startsWith("x")   ) { state.eraseTime = btnTrigger.minus("x") }
 
-    // 5. Clean up temporary UI footprint variables safely at step boundaries
+    // 5. Targeted Garbage Collection - Do not clear a state if we are waiting for its user entry
+    if (btnTrigger != "" && !btnTrigger.startsWith("m") && state.dispMonthBtn == null) { state.remove("dispMonthBtn") }
+    if (!state.dayGrpBtn) { state.remove("dayGrpBtn") }
+    if (!state.kcBtn) { state.remove("kcBtn") }
+    if (!state.appRateBtn) { state.remove("appRateBtn") }
+    if (!state.duraTimeBtn) { state.remove("duraTimeBtn") }
+    if (!state.startTimeBtn) { state.remove("startTimeBtn") }
+    
     state.remove("dayGroupBtn")
-    state.remove("dayGrpBtn")
-    state.remove("kcBtn")
-    state.remove("appRateBtn")
     state.remove("doneTime")
-    state.remove("duraTimeBtn") 
     state.remove("eraseTime")
     state.remove("overTempBtn")
-    state.remove("startTimeBtn")
     state.remove("chainError")
-    state.remove("dispMonthBtn")
-    
+
     app.removeSetting("StartTime") 
     app.removeSetting("StartMode") 
     app.removeSetting("StartAfter") 
     app.removeSetting("DuraTime")
-    app.removeSetting("monthPercentage")
     app.removeSetting("DayGroup")
     app.removeSetting("ZoneKc")
     app.removeSetting("ZoneAppRate")
@@ -1149,11 +1199,19 @@ def getZoneDuration(valveId, activeGroupId) {
         }
     } 
     
+    def currentMonthInteger = new Date().format("M")
+    def seasonalMultiplier = state.month2month ? state.month2month[currentMonthInteger].toDouble() / 100 : 1
+    
+    // Hard Winter Lockout Check
+    if (seasonalMultiplier == 0.0) {
+        logInfo {"System Lockout: Mapped runtime skipped because the current month's adjustment scale is set to 0%."}
+        return 0
+    }
+    
+    // If ET is disabled, proceed with legacy static timing constraints
     def baseDurationMinutes = state.dayGroup."$activeGroupId".duraTime ?: 0
-    def currentMonthInteger = new Date().format("M")    
-    def seasonalMultiplier = state.month2month ? state.month2month[currentMonthInteger].toDouble() / 100 : 1  
     def calculatedDurationSeconds = 60 * baseDurationMinutes * seasonalMultiplier
-    return Math.max(calculatedDurationSeconds.toInteger(), 20) 
+    return Math.max(calculatedDurationSeconds.toInteger(), 20)
 }
 
 /**
@@ -1230,10 +1288,12 @@ def processNextValveQueue(List pendingSwitchesList, String activeGroupId) {
         activeSwitchId = pendingSwitchesList.remove(0) as String
         safeDurationSeconds = getZoneDuration(activeSwitchId, activeGroupId)
         
+        // Resolve the physical hardware device early to extract its configured label name
+        hardwareSwitch = settings.valves?.find{it.id == activeSwitchId}
+        def targetZoneName = hardwareSwitch ? (hardwareSwitch.label ?: hardwareSwitch.name) : "Zone ${activeSwitchId}"
+        
         if (safeDurationSeconds == 0) {
-            logInfo {"Zone ${activeSwitchId} requires 0 seconds (Soil at capacity). Bypassing."}
-        } else {
-            hardwareSwitch = settings.valves?.find{it.id == activeSwitchId}
+            logInfo {"${targetZoneName} requires 0 seconds (Soil at capacity). Bypassing."}
         }
     }
 
@@ -1465,7 +1525,7 @@ def etSolarHandler(hardwareEvent) {
             def sliceMJ = (lastValWatts * deltaSeconds) / 1000000.0
             state.solarMJ = (state.solarMJ ?: 0.0) + sliceMJ
             
-           logDebug {"[SOLAR INTEGRATION] Slice: ${deltaSeconds.toDouble().round(1)}s | Energy Added: ${sliceMJ.toDouble().round(5)} MJ | Rolling Daily Total: ${(state.solarMJ ?: 0.0).toDouble().round(4)} MJ"}
+           //logDebug {"[SOLAR INTEGRATION] Slice: ${deltaSeconds.toDouble().round(1)}s | Energy Added: ${sliceMJ.toDouble().round(5)} MJ | Rolling Daily Total: ${(state.solarMJ ?: 0.0).toDouble().round(4)} MJ"}
         }
     } else {
         logDebug {"[SOLAR INITIALIZATION] First solar synchronization step recorded for today. Baselining timeline tracking."}
@@ -1660,6 +1720,22 @@ def calculateET() {
 
     if (!staleDevices.isEmpty()) {
         logWarn {"calculateET: HARDWARE FAULT DETECTED. The following devices have dropped off the network: ${staleDevices.join(', ')}. ET calculation aborted for today."}
+        return
+    }
+
+    // Freeze the ledger if the current month is designated as a winter shutdown month
+    def currentMonthInteger = new Date().format("M")
+    def currentMonthScale = state.month2month ? state.month2month[currentMonthInteger].toDouble() : 100.0
+    if (currentMonthScale == 0.0) {
+        // Quietly reset current background registers without shifting deficits deeper into debt
+        state.solarMJ = 0.0
+        state.solarLastTime = now()
+        state.tempSum = 0.0
+        state.windSum = 0.0
+        state.vpdSum = 0.0
+        state.humidSum = 0.0
+        state.dailyRain = 0.0
+        logInfo {"calculateET: Agronomy calculations suspended for the winter winter season (Month is scaled to 0%). Ledgers frozen."}
         return
     }
 
